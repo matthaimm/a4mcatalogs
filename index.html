@@ -111,8 +111,12 @@ html.rot-cw #scroller,html.rot-cw #cscroll,html.rot-ccw #scroller,html.rot-ccw #
   background:var(--brand-bg,#000);border-top:1px solid rgba(255,255,255,.12)}
 #viewer footer #closeBtn{height:88px;padding:0 64px;font-size:30px;font-weight:500;border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.06)}
 #scroller,#cscroll{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:var(--brand-bg,#000)}
-#scroller img{display:block;width:100%;height:auto;aspect-ratio:16/9;background:rgba(255,255,255,.03)}
-#scroller img + img{margin-top:2px}
+#scroller{position:relative;overflow:hidden!important}
+#track{position:absolute;top:0;left:0;width:1080px;-webkit-transform:translate3d(0,0,0);transform:translate3d(0,0,0);will-change:transform;-webkit-backface-visibility:hidden;backface-visibility:hidden}
+#track .pg{position:absolute;left:0;width:1080px;height:608px;background:rgba(255,255,255,.03);overflow:hidden}
+#track .pg img{display:block;width:1080px;height:608px}
+#track .end{position:absolute;left:0;width:1080px;height:300px;padding:0!important;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center}
+
 #scroller .end{padding:115.2px 0 153.6px;display:flex;justify-content:center}
 #scroller .end button{padding:1em 2em;border-radius:999px;border:1px solid rgba(255,255,255,.28);font-size:26.0px}
 #frame{pointer-events:none;display:block;width:100%;height:20000px;border:0;background:#04132C}
@@ -278,7 +282,7 @@ html.rot-cw #scroller,html.rot-cw #cscroll,html.rot-ccw #scroller,html.rot-ccw #
     if (Math.abs(p.x - g.x0) + Math.abs(p.y - g.y0) > 12) g.moved = true;
     if (g.el && g.moved) {
       const d = contentDelta(dx, dy), now = Date.now();
-      g.el.scrollTop -= d;
+      VS.by(-d);
       g.v = d / Math.max(1, now - g.t); g.t = now;
     }
     g.x = p.x; g.y = p.y;
@@ -288,8 +292,8 @@ html.rot-cw #scroller,html.rot-cw #cscroll,html.rot-ccw #scroller,html.rot-ccw #
     const G = g; g = null;
     if (!G.moved && G.btn) { G.btn.click(); return; }       // close / back to top / rotate
     if (G.el && G.moved && Date.now() - G.t < 80) {          // fling
-      let v = G.v * 16; const el = G.el;
-      const step = () => { if (Math.abs(v) < 0.5) return; el.scrollTop -= v; v *= 0.95; flingRaf = requestAnimationFrame(step); };
+      let v = G.v * 16;
+      const step = () => { if (Math.abs(v) < 0.5) return; VS.by(-v); v *= 0.95; flingRaf = requestAnimationFrame(step); };
       flingRaf = requestAnimationFrame(step);
     }
   }
@@ -347,34 +351,65 @@ html.rot-cw #scroller,html.rot-cw #cscroll,html.rot-ccw #scroller,html.rot-ccw #
       requestAnimationFrame(() => { try { frame.contentWindow.dispatchEvent(new Event('resize')); } catch(_) {} sizeFrame(); toTop(); });
     } else {
       scroller.hidden = false; cscroll.hidden = true;
-      const frag = document.createDocumentFragment();
-      PAGES[c.id].forEach((src, i) => {
-        const img = new Image();
-        img.decoding = 'async'; img.loading = i < 4 ? 'eager' : 'lazy';
-        img.alt = `${c.name} catalog, page ${i+1}`; img.src = src; img.draggable = false;
-        frag.appendChild(img);
-      });
-      const end = document.createElement('div'); end.className = 'end';
-      const top = document.createElement('button'); top.type = 'button'; top.textContent = 'Back to first page';
-      top.onclick = () => { scroller.scrollTop = 0; };
-      end.appendChild(top); frag.appendChild(end);
-      setKids(scroller, frag);
-      requestAnimationFrame(toTop);
+      VS.load(c);
     }
   }
 
   function closeCatalog() {
     clearTimeout(idleTimer); idleTimer = null;
     cscroll.hidden = true;
-    setKids(scroller); scroller.hidden = true;
+    VS.unload(); scroller.hidden = true;
     viewer.hidden = true; lock.hidden = false; open = null;
     code = ''; renderDots(); hint.textContent = defaultHint; hint.classList.remove('err');
   }
   closeBtn.addEventListener('click', closeCatalog);
 
+  // Virtual scroller: the page stack is moved with a GPU transform (smooth on weak signage hardware, and the
+  // browser has no scroll position of its own to reset). Every slot has a fixed height, so the stack's length
+  // is known before any image decodes, and only pages near the screen keep an image, which keeps memory low.
+  const VS = (() => {
+    const PAGE = 608, GAP = 2, STEP = PAGE + GAP, END = 300, KEEP = 3, DROP = 6;
+    let track = null, slots = [], srcs = [], y = 0, max = 0, raf = 0, total = 0;
+    const viewH = () => scroller.clientHeight || 1600;
+    function render() {
+      raf = 0; if (!track) return;
+      const t = 'translate3d(0,' + (-Math.round(y)) + 'px,0)';
+      track.style.webkitTransform = t; track.style.transform = t;
+      const first = Math.floor(y / STEP), last = Math.floor((y + viewH()) / STEP);
+      for (let i = 0; i < slots.length; i++) {
+        const near = i >= first - KEEP && i <= last + KEEP, far = i < first - DROP || i > last + DROP;
+        const im = slots[i].firstChild;
+        if (near && !im) { const img = new Image(); img.alt = ''; img.draggable = false; img.src = srcs[i]; slots[i].appendChild(img); }
+        else if (far && im) slots[i].removeChild(im);
+      }
+    }
+    const kick = () => { if (!raf) raf = requestAnimationFrame(render); };
+    const clampMax = () => { max = Math.max(0, total - viewH()); };
+    return {
+      load(c) {
+        srcs = PAGES[c.id]; slots = []; y = 0;
+        track = document.createElement('div'); track.id = 'track';
+        srcs.forEach((_, i) => { const d = document.createElement('div'); d.className = 'pg'; d.style.top = (i * STEP) + 'px'; track.appendChild(d); slots.push(d); });
+        const end = document.createElement('div'); end.className = 'end'; end.style.top = (srcs.length * STEP) + 'px';
+        const top = document.createElement('button'); top.type = 'button'; top.textContent = 'Back to first page';
+        top.onclick = () => VS.set(0);
+        end.appendChild(top); track.appendChild(end);
+        total = srcs.length * STEP + END;
+        track.style.height = total + 'px';
+        setKids(scroller, track);
+        clampMax(); render();
+      },
+      unload() { cancelAnimationFrame(raf); raf = 0; track = null; slots = []; srcs = []; y = 0; setKids(scroller); },
+      set(v) { clampMax(); y = Math.max(0, Math.min(max, v)); kick(); },
+      by(d) { VS.set(y + d); },
+      get y() { return y; }
+    };
+  })();
+  window.__kioskY = () => VS.y;
+
   // Every open starts on the first page, whichever catalog it is
   function toTop() {
-    scroller.scrollTop = 0; cscroll.scrollTop = 0;
+    VS.set(0);
   }
 
   // The Compass catalog is built ahead of time, hidden, so opening it never stalls the transition.
@@ -453,7 +488,12 @@ html.rot-cw #scroller,html.rot-cw #cscroll,html.rot-ccw #scroller,html.rot-ccw #
     target.scrollTop += (r === 'cw' ? -e.deltaX : e.deltaX) / SCALE;
     armIdle();
   }
-  scroller.addEventListener('wheel', e => remapWheel(e, scroller), {passive:false});
+  scroller.addEventListener('wheel', e => {
+    e.preventDefault(); armIdle();
+    const r = rotState();
+    const side = r && Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    VS.by((side ? (r === 'cw' ? -e.deltaX : e.deltaX) : e.deltaY) / (SCALE || 1));
+  }, {passive:false});
 
   // Touch with the layout rotated: browsers don't turn a sideways finger drag into vertical scrolling of a
   // rotated box, so drag + fling are handled here. Uses screen coordinates, which stay consistent across the iframe.
