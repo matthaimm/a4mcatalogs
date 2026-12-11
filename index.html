@@ -1316,17 +1316,48 @@ body{margin:0;background:var(--c-off-black-blue);color:var(--c-white);font-famil
     }
     openCatalog(c);
   };
-  let lastPress = 0;
-  const onKey = e => {
-    const b = e.target.closest && e.target.closest('.key'); if (!b) return;
-    const now = Date.now(); if (now - lastPress < 60) return; lastPress = now;   // ignore touch+mouse duplicates
-    if (e.cancelable) e.preventDefault();
-    b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 120);
-    press(b.getAttribute('data-k'));
+  // Input: Samsung signage players differ in what a finger tap produces (pointer, touch or only mouse/click
+  // events). Listen to all of them at the document level, lock onto whichever arrives first, and find the
+  // button under the finger with elementFromPoint so a mis-targeted event still lands on the right control.
+  let inputSrc = null;
+  const DEBUG = /[?&]debug=1/.test(location.search);
+  const dbg = DEBUG ? (() => { const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;left:0;top:0;z-index:99;max-width:60vw;font:14px/1.3 monospace;color:#0f0;background:rgba(0,0,0,.75);padding:6px;pointer-events:none;white-space:pre';
+    document.body.appendChild(d); return d; })() : null;
+  const log = (t) => { if (dbg) { dbg.textContent = (t + '\n' + dbg.textContent).split('\n').slice(0,14).join('\n'); } };
+  const pointOf = e => {
+    const t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]) || e;
+    return [t.clientX, t.clientY];
   };
-  if (window.PointerEvent) pad.addEventListener('pointerdown', onKey);
-  else { pad.addEventListener('touchstart', onKey, {passive:false}); pad.addEventListener('mousedown', onKey); }
-  pad.addEventListener('click', e => { if (e.detail === 0) { const b = e.target.closest('.key'); if (b) press(b.getAttribute('data-k')); } }); // keyboard activation
+  const tapTarget = e => {
+    const p = pointOf(e);
+    let el = (p[0] != null && document.elementFromPoint) ? document.elementFromPoint(p[0], p[1]) : null;
+    if (!el || !el.closest) el = e.target;
+    return el && el.closest ? el.closest('.key,#closeBtn,.end button,#rotateBtn') : null;
+  };
+  let swallowClickUntil = 0;
+  const onTap = e => {
+    if (e.type === 'click' && e.isTrusted && Date.now() < swallowClickUntil) { e.stopPropagation(); e.preventDefault(); return; }
+    if (e.type === 'click' && (e.detail === 0 || !e.isTrusted)) return;          // keyboard activation handled elsewhere
+    const p = pointOf(e);
+    log(e.type + (e.pointerType ? '/' + e.pointerType : '') + ' @' + Math.round(p[0]) + ',' + Math.round(p[1]) + (inputSrc ? '' : ' (first)'));
+    if (!inputSrc) inputSrc = e.type;
+    if (e.type !== inputSrc) return;
+    armIdle();
+    const b = tapTarget(e); if (!b) return;
+    log('  -> ' + (b.getAttribute('data-k') || b.id || b.textContent));
+    if (b.classList.contains('key')) {
+      if (e.cancelable) e.preventDefault();
+      b.classList.add('pressed'); setTimeout(() => b.classList.remove('pressed'), 120);
+      press(b.getAttribute('data-k'));
+    } else if (inputSrc !== 'click') {
+      if (e.cancelable) e.preventDefault();
+      swallowClickUntil = Date.now() + 700;                    // drop the browser's own click that may follow
+      b.click();                                               // close / back-to-top / rotate
+    }
+  };
+  ['pointerdown','touchstart','mousedown','click'].forEach(t => document.addEventListener(t, onTap, {capture:true, passive:false}));
+  pad.addEventListener('click', e => { if (e.detail === 0 && e.target.closest) { const b = e.target.closest('.key'); if (b) press(b.getAttribute('data-k')); } }); // keyboard activation
   addEventListener('keydown', e => {
     if (!lock.hidden) {
       if (/^[0-9]$/.test(e.key)) press(e.key);
